@@ -19,6 +19,11 @@ export interface BuildAppOptions {
   /** Логи Fastify (pino). В тестах выключены, на сервере включены. */
   logger?: boolean;
   /**
+   * Доверять `X-Forwarded-For` (Fastify `trustProxy`). Включается вместе с
+   * `STOL_TRUST_PROXY=1` — только когда перед приложением стоит edge.
+   */
+  trustProxy?: boolean;
+  /**
    * Каталог собранной SPA. По умолчанию — `dist/web` рядом с `dist/app.js`.
    * `false` отключает статику (тесты API).
    */
@@ -44,7 +49,10 @@ function defaultWebRoot(): string {
  * `{ "error": { "code": "...", "message": "..." } }`.
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({
+    logger: options.logger ?? false,
+    trustProxy: options.trustProxy ?? false,
+  });
 
   // Хук ставится до маршрутов: Fastify применяет onRequest в момент
   // регистрации маршрута. Публичны только /health и статика SPA — иначе

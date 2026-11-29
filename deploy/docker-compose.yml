@@ -1,0 +1,49 @@
+# Compose для /opt/stol. Пути рассчитаны на каталог /opt/stol:
+#   /opt/stol/src  — исходники (rsync из projects/stol/app без node_modules/dist/data)
+#   /opt/stol/.env — STOL_BOT_TOKEN/STOL_ALLOWED_IDS, режим 600, владелец user33
+#   /opt/stol/data — SQLite, владелец user33
+#
+# Запуск: cd /opt/stol && docker compose up -d --build
+# Порт публикуется ТОЛЬКО на 127.0.0.1: снаружи — edge (sites/stol.caddy).
+services:
+  stol:
+    build: ./src
+    image: stol:local
+    container_name: stol
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:9001:9001"
+
+    env_file: .env
+    environment:
+      # Внутри контейнера слушаем 0.0.0.0, иначе проброшенный порт не доходит.
+      # Пара с STOL_TRUST_PROXY обязательна (см. src/config.ts и README).
+      STOL_BIND_ANY: "1"
+      STOL_TRUST_PROXY: "1"
+      STOL_DB: /app/data/stol.db
+      # Прод-БД начинается пустой: демо-seed в реальный стол не нужен.
+      STOL_SEED: "0"
+
+    volumes:
+      - ./data:/app/data
+
+    mem_limit: 256m
+    memswap_limit: 256m
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9001/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

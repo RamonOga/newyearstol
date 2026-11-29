@@ -1,0 +1,14 @@
+# В образ едет только исходник: зависимости ставятся внутри builder-стадии.
+node_modules
+.pnpm-store
+.cache
+dist
+data
+.git
+.env
+.env.*
+coverage
+*.log
+test
+README.md
+deploy

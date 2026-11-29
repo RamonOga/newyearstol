@@ -1,4 +1,4 @@
-# Стол — этапы 1–2b: два списка и доступ по Telegram
+# Стол — этапы 1–2c: два списка, доступ по Telegram и деплой
 
 Планирование праздничного стола: **блюда** и **продукты** двумя списками,
 связь многие-ко-многим, обновление без перезагрузки страницы. Бэкенд и SPA
@@ -6,8 +6,8 @@
 
 Доступ — только Telegram Mini App: каждый `/api/*` требует валидной подписи
 `initData` (HMAC-SHA256 по токену бота) и ID из allowlist. Без токена и списка
-приложение всё равно стартует, но отвечает `401` (fail-closed). Бота и деплоя
-здесь нет — это следующие этапы `PLAN.md`.
+приложение всё равно стартует, но отвечает `401` (fail-closed). Бота здесь нет
+— это следующий этап `PLAN.md`; деплой в контейнере описан ниже.
 
 ## Стек
 
@@ -62,6 +62,52 @@ Fastify отдаёт `dist/web` с корня `/` (`index.html`), навигац
 `Accept: text/html` получают `index.html` (задел под клиентские маршруты).
 Неизвестный `/api/*` всегда JSON `404`, а не HTML. Если `dist/web` не собран,
 API работает, а `/` отвечает `404`.
+
+### Деплой в контейнере (этап 2c)
+
+Образ собирается **из исходников на хосте**: `Dockerfile` — multi-stage
+`node:22-bookworm-slim`, в builder ставятся `python3 make g++` для
+`better-sqlite3`, выполняются `pnpm install --frozen-lockfile`, `pnpm build`,
+`pnpm build:web`, затем `pnpm prune --prod`. Runtime — slim без компилятора,
+в него копируются только prod-`node_modules`, `dist` и `package.json`.
+
+Раскладка на server33 (`/opt/stol`):
+
+```
+/opt/stol/src/           исходники (без node_modules, dist, data, .git, .pnpm-store)
+/opt/stol/data/          SQLite, владелец user33
+/opt/stol/.env           STOL_BOT_TOKEN=/STOL_ALLOWED_IDS= (600, user33)
+/opt/stol/docker-compose.yml
+```
+
+`docker-compose.yml` (канонический — `deploy/docker-compose.yml`) публикует
+порт **только** как `127.0.0.1:9001:9001`, ограничивает память `256m` и
+ротацию логов `10m × 3`. TLS и внешний вход — на edge
+(`sites/stol.caddy` → `127.0.0.1:9001`).
+
+**Почему контейнер слушает `0.0.0.0`, хотя приложение запрещает не-loopback.**
+Внутри контейнера `127.0.0.1` — это его собственный сетевой namespace:
+опубликованный порт до такого сокета не доходит. Поэтому для контейнера есть
+явный режим из двух переменных:
+
+* `STOL_BIND_ANY=1` — разрешить слушать `0.0.0.0` (значение по умолчанию —
+  `127.0.0.1`, всё остальное по-прежнему ошибка);
+* `STOL_TRUST_PROXY=1` — доверять `X-Forwarded-For` от edge (иначе в логах
+  отказов будет IP docker-proxy, а не клиента). **Обязателен вместе с
+  `STOL_BIND_ANY`**: одна переменная режим не включает.
+
+Наружу порт при этом не открывается — его публикует compose только на
+`127.0.0.1`, а `ss` на хосте показывает `127.0.0.1:9001`. Проверить это
+приложение само не может, поэтому режим включается явно и только для
+контейнера; на голом хосте по-прежнему работает `pnpm start` на loopback.
+
+```bash
+# на хосте, из /opt/stol
+docker compose up -d --build
+docker compose ps
+curl -s localhost:9001/health        # 200
+curl -s localhost:9001/api/state     # 401 без подписи
+```
 
 ## API
 
@@ -260,11 +306,15 @@ ID в allowlist, а не пустой список и не техническу�
 ## Сервер
 
 По умолчанию — только `127.0.0.1:9001`. Loopback обязателен: приложение стоит
-за edge-прокси, наружу само не смотрит.
+за edge-прокси, наружу само не смотрит. Исключение — контейнер, где адрес
+`0.0.0.0` включается только парой `STOL_BIND_ANY=1` + `STOL_TRUST_PROXY=1`,
+а наружу порт всё равно публикуется на `127.0.0.1`.
 
 | Переменная | По умолчанию | Смысл |
 |---|---|---|
-| `STOL_HOST` | `127.0.0.1` | `127.0.0.1`, `localhost` или `::1`; иначе процесс завершится с ошибкой |
+| `STOL_HOST` | `127.0.0.1` | `127.0.0.1`, `localhost` или `::1`; иначе процесс завершится с ошибкой. В контейнерном режиме не задаётся |
+| `STOL_BIND_ANY` | выключен | ровно `1` — разрешить `0.0.0.0`; **только вместе с `STOL_TRUST_PROXY=1`**, только в контейнере (см. «Деплой в контейнере») |
+| `STOL_TRUST_PROXY` | выключен | ровно `1` — доверять `X-Forwarded-For` от edge (реальный IP клиента в логах); обязателен для `STOL_BIND_ANY` |
 | `STOL_PORT` | `9001` | целое 1–65535; также цель прокси Vite в dev |
 | `STOL_DB` | `./data/stol.db` | путь к файлу SQLite; каталог создаётся при старте, `:memory:` тоже поддерживается |
 | `STOL_SEED` | включён | `STOL_SEED=0` — не засевать БД |
@@ -307,6 +357,7 @@ src/db.ts                открытие БД, миграции v1→v2, seed
 src/model.ts             DTO и чтение состояния
 src/validation.ts        ApiError и ручные проверки полей
 src/auth.ts              initData: HMAC-SHA256, auth_date, allowlist, dev-режим
+src/config.ts            listen: loopback или контейнерный 0.0.0.0 (два env-флага)
 src/app.ts               сборка Fastify, авторизация /api, маршруты, статика, ошибки
 src/server.ts            listen + loopback-guard + env авторизации
 src/routes/health.ts     GET /health (публичный)
@@ -319,15 +370,19 @@ web/src/lib/telegram.ts  window.Telegram.WebApp: ready/expand, initData
 web/src/lib/auth.ts      режим SPA: initData, dev-заголовок или экран
 vite.config.ts           root=web, outDir=dist/web, proxy /api → 9001
 scripts/dev.mjs          pnpm dev: tsx watch + vite
+Dockerfile               multi-stage: builder с тулингом + slim runtime
+deploy/docker-compose.yml  канонический compose для /opt/stol (loopback-порт, 256m)
 test/                    vitest: API через inject, БД во временных каталогах
 ```
 
 ## Тесты
 
-**63 теста в 8 файлах**: `state`, `dishes`, `products`, `links`, `db`
+**77 тестов в 9 файлах**: `state`, `dishes`, `products`, `links`, `db`
 (миграции, seed, CHECK), `persistence` (данные переживают переоткрытие
-SQLite), `static` (SPA публична, `/api` — нет) и `auth` (27 тестов: подпись,
-`auth_date`, allowlist, dev-режим, границы публичности).
+SQLite), `static` (SPA публична, `/api` — нет), `auth` (27 тестов: подпись,
+`auth_date`, allowlist, dev-режим, границы публичности) и `config` (14 тестов:
+loopback-режим по умолчанию, контейнерный `0.0.0.0` только парой флагов,
+`trustProxy` и `X-Forwarded-For`).
 
 Тесты авторизации собирают `initData` **своей** реализацией алгоритма
 (`test/auth-helpers.ts`) с подставным токеном `123456:TEST-TOKEN`: если
