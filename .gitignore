@@ -1,0 +1,21 @@
+# зависимости
+node_modules/
+.pnpm-store/
+.cache/
+
+# сборка
+dist/
+
+# база данных SQLite (создаётся при старте)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# секреты и локальная конфигурация
+.env
+.env.*
+
+# прочее
+coverage/
+*.log
+.DS_Store
