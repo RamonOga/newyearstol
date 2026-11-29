@@ -14,7 +14,7 @@ let app: FastifyInstance;
 beforeEach(() => {
   tempDir = mkdtempSync(join(tmpdir(), 'stol-state-'));
   db = openDb({ path: join(tempDir, 'stol.db'), seed: true });
-  app = buildApp({ db });
+  app = buildApp({ db, webRoot: false });
 });
 
 afterEach(async () => {

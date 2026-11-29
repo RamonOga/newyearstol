@@ -1,19 +1,112 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Db } from './db.js';
+import { ApiError } from './validation.js';
+import { dishRoutes } from './routes/dishes.js';
+import { linkRoutes } from './routes/links.js';
+import { productRoutes } from './routes/products.js';
 import { stateRoutes } from './routes/state.js';
 
 export interface BuildAppOptions {
   db: Db;
   /** Логи Fastify (pino). В тестах выключены, на сервере включены. */
   logger?: boolean;
+  /**
+   * Каталог собранной SPA. По умолчанию — `dist/web` рядом с `dist/app.js`.
+   * `false` отключает статику (тесты API).
+   */
+  webRoot?: string | false;
+}
+
+/** Каталог `dist/web` рядом с текущим модулем: в dev он пуст, в prod — собран. */
+function defaultWebRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), 'web');
 }
 
 /**
  * Собирает приложение без listen: тесты работают через app.inject().
  * Соединение с БД передаётся снаружи и закрывается владельцем.
+ *
+ * Формат API (описан в README): успех — прямой JSON-объект, ошибка —
+ * `{ "error": { "code": "...", "message": "..." } }`.
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({ logger: options.logger ?? false });
+
   app.register(stateRoutes, { db: options.db });
+  app.register(dishRoutes, { db: options.db });
+  app.register(productRoutes, { db: options.db });
+  app.register(linkRoutes, { db: options.db });
+
+  const webRoot = options.webRoot === undefined ? defaultWebRoot() : options.webRoot;
+  const serveStatic =
+    webRoot !== false && existsSync(join(webRoot, 'index.html'));
+
+  if (serveStatic) {
+    app.register(fastifyStatic, {
+      root: webRoot,
+      prefix: '/',
+      index: ['index.html'],
+      // index.html не кэшируем: после пересборки ссылка должна открывать новую.
+      cacheControl: false,
+    });
+  }
+
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    if (error instanceof ApiError) {
+      return reply
+        .code(error.statusCode)
+        .send({ error: { code: error.code, message: error.message } });
+    }
+
+    const statusCode = typeof error.statusCode === 'number' ? error.statusCode : 500;
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, 'необработанная ошибка');
+      return reply
+        .code(500)
+        .send({ error: { code: 'INTERNAL_ERROR', message: 'Внутренняя ошибка сервера' } });
+    }
+
+    if (statusCode === 415) {
+      return reply.code(415).send({
+        error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Ожидается application/json' },
+      });
+    }
+
+    if (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
+      return reply
+        .code(400)
+        .send({ error: { code: 'INVALID_JSON', message: 'Некорректный JSON в теле запроса' } });
+    }
+
+    return reply
+      .code(statusCode)
+      .send({ error: { code: 'BAD_REQUEST', message: 'Некорректный запрос' } });
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    const url = request.raw.url ?? '';
+    const isApi = url === '/api' || url.startsWith('/api/');
+    const wantsHtml = request.headers.accept?.includes('text/html') ?? false;
+
+    if (
+      isApi ||
+      !serveStatic ||
+      !wantsHtml ||
+      (request.method !== 'GET' && request.method !== 'HEAD')
+    ) {
+      return reply
+        .code(404)
+        .send({ error: { code: 'NOT_FOUND', message: 'Маршрут не найден' } });
+    }
+
+    // SPA: навигационный GET отдаёт index.html, маршрутизацией занимается клиент.
+    reply.header('cache-control', 'no-store');
+    return reply.sendFile('index.html');
+  });
+
   return app;
 }

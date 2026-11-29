@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -164,6 +165,84 @@ describe('создание и миграция БД', () => {
       expect(counts(second)).toEqual({ members: 2, dishes: 2, products: 3, links: 1 });
     } finally {
       second.close();
+    }
+  });
+
+  it('схема v2: qty = 0 разрешён, отрицательный qty — нет', () => {
+    const db = openDb({ path: join(makeTempDir('stol-qty-'), 'stol.db'), seed: false });
+    try {
+      expect(db.pragma('user_version', { simple: true })).toBe(2);
+      const info = db
+        .prepare("INSERT INTO products (title, qty) VALUES ('Соль', 0)")
+        .run();
+      expect(info.changes).toBe(1);
+      expect(() =>
+        db.prepare("INSERT INTO products (title, qty) VALUES ('Перец', -1)").run(),
+      ).toThrow(/CHECK/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('мигрирует БД v1 на v2, сохраняя id продуктов и связи', () => {
+    const dbPath = join(makeTempDir('stol-migrate-'), 'stol.db');
+
+    // Минимальная копия схемы v1: products с CHECK (qty > 0).
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tg_user_id INTEGER UNIQUE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0)
+      ) STRICT;
+      CREATE TABLE dishes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        qty REAL NOT NULL DEFAULT 1 CHECK (qty > 0),
+        unit TEXT NOT NULL DEFAULT 'шт',
+        category TEXT NOT NULL DEFAULT '',
+        buyer_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'need'
+               CHECK (status IN ('need', 'in_cart', 'bought')),
+        note TEXT NOT NULL DEFAULT ''
+      ) STRICT;
+      CREATE TABLE dish_product (
+        dish_id INTEGER NOT NULL REFERENCES dishes(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        PRIMARY KEY (dish_id, product_id)
+      ) STRICT;
+      INSERT INTO dishes (id, title) VALUES (1, 'Старое блюдо');
+      INSERT INTO products (id, title, qty) VALUES (7, 'Соль', 0.5);
+      INSERT INTO dish_product (dish_id, product_id) VALUES (1, 7);
+      PRAGMA user_version = 1;
+    `);
+    raw.close();
+
+    const db = openDb({ path: dbPath, seed: false });
+    try {
+      expect(db.pragma('user_version', { simple: true })).toBe(2);
+
+      const product = db.prepare('SELECT id, title, qty FROM products WHERE id = 7').get() as {
+        id: number;
+        title: string;
+        qty: number;
+      };
+      expect(product).toEqual({ id: 7, title: 'Соль', qty: 0.5 });
+
+      const link = db
+        .prepare('SELECT dish_id AS dishId, product_id AS productId FROM dish_product')
+        .get();
+      expect(link).toEqual({ dishId: 1, productId: 7 });
+
+      // Новый CHECK разрешает 0.
+      expect(db.prepare("INSERT INTO products (title, qty) VALUES ('Вода', 0)").run().changes).toBe(1);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      db.close();
     }
   });
 });

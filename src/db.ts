@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 export const DEFAULT_DB_PATH = './data/stol.db';
 
 /** Версия схемы в PRAGMA user_version. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type Db = Database.Database;
 
@@ -99,6 +99,32 @@ CREATE INDEX idx_dish_product_product ON dish_product(product_id);
 CREATE INDEX idx_comments_target ON comments(target_type, target_id, created_at);
 `;
 
+/**
+ * v2: qty = 0 разрешён (этап 1 требует qty ≥ 0). SQLite не умеет менять
+ * CHECK, поэтому таблица пересобирается с сохранением id и данных.
+ * FK на dish_product ссылается на имя `products`, поэтому порядок
+ * create → copy → drop → rename возвращает ссылку на место.
+ */
+const SCHEMA_V2 = `
+CREATE TABLE products_new (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  title      TEXT NOT NULL CHECK (length(trim(title)) > 0),
+  qty        REAL NOT NULL DEFAULT 1 CHECK (qty >= 0),
+  unit       TEXT NOT NULL DEFAULT 'шт',
+  category   TEXT NOT NULL DEFAULT '',
+  buyer_id   INTEGER REFERENCES members(id) ON DELETE SET NULL,
+  status     TEXT NOT NULL DEFAULT 'need'
+             CHECK (status IN ('need', 'in_cart', 'bought')),
+  note       TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+INSERT INTO products_new (id, title, qty, unit, category, buyer_id, status, note)
+  SELECT id, title, qty, unit, category, buyer_id, status, note FROM products;
+
+DROP TABLE products;
+ALTER TABLE products_new RENAME TO products;
+`;
+
 /** Идемпотентная миграция по PRAGMA user_version. */
 export function migrate(db: Db): void {
   const current = db.pragma('user_version', { simple: true }) as number;
@@ -106,12 +132,23 @@ export function migrate(db: Db): void {
     return;
   }
 
-  db.transaction(() => {
-    if (current < 1) {
-      db.exec(SCHEMA_V1);
-      db.pragma('user_version = 1');
-    }
-  })();
+  // Пересборка products требует выключенных FK: DROP TABLE с включёнными
+  // FK каскадно снёс бы связи dish_product.
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      if (current < 1) {
+        db.exec(SCHEMA_V1);
+        db.pragma('user_version = 1');
+      }
+      if (current < 2) {
+        db.exec(SCHEMA_V2);
+        db.pragma('user_version = 2');
+      }
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
 
 /**

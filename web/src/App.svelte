@@ -1,0 +1,262 @@
+<script lang="ts">
+  import DishCard from './components/DishCard.svelte';
+  import Editor from './components/Editor.svelte';
+  import ProductCard from './components/ProductCard.svelte';
+  import { api, ApiError } from './lib/api';
+  import { groupByCategory, nextDishStatus, nextProductStatus } from './lib/status';
+  import type { Dish, Product, StatePayload } from './lib/types';
+
+  type Editing = { kind: 'dish'; item?: Dish } | { kind: 'product'; item?: Product };
+
+  let state = $state<StatePayload>({ members: [], dishes: [], products: [], links: [] });
+  let tab = $state<'dishes' | 'products'>('dishes');
+  let loading = $state(true);
+  let error = $state('');
+  let editing = $state<Editing | null>(null);
+  let inFlight: Promise<void> | null = null;
+
+  const dishGroups = $derived(groupByCategory(state.dishes));
+  const productGroups = $derived(groupByCategory(state.products));
+  const linksByProduct = $derived.by(() => {
+    const map = new Map<number, number[]>();
+    for (const link of state.links) {
+      const list = map.get(link.productId);
+      if (list) {
+        list.push(link.dishId);
+      } else {
+        map.set(link.productId, [link.dishId]);
+      }
+    }
+    return map;
+  });
+
+  function errorMessage(cause: unknown): string {
+    if (cause instanceof ApiError) {
+      return cause.message;
+    }
+    if (cause instanceof TypeError) {
+      return 'Не удалось связаться с API. Сервер запущен?';
+    }
+    return cause instanceof Error ? cause.message : 'Неизвестная ошибка';
+  }
+
+  async function refresh(): Promise<void> {
+    if (inFlight) {
+      await inFlight;
+    }
+    inFlight = (async () => {
+      try {
+        state = await api.state();
+        error = '';
+      } catch (cause) {
+        error = errorMessage(cause);
+      } finally {
+        loading = false;
+        inFlight = null;
+      }
+    })();
+    await inFlight;
+  }
+
+  async function mutate(action: () => Promise<unknown>): Promise<void> {
+    error = '';
+    try {
+      await action();
+      await refresh();
+    } catch (cause) {
+      error = errorMessage(cause);
+    }
+  }
+
+  $effect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 3000);
+    return () => clearInterval(timer);
+  });
+
+  function linkedDishes(productId: number): Dish[] {
+    const ids = linksByProduct.get(productId) ?? [];
+    return ids
+      .map((id) => state.dishes.find((dish) => dish.id === id))
+      .filter((dish): dish is Dish => dish !== undefined);
+  }
+
+  function availableDishes(productId: number): Dish[] {
+    const linkedIds = new Set(linksByProduct.get(productId) ?? []);
+    return state.dishes.filter((dish) => !linkedIds.has(dish.id));
+  }
+
+  function openDishEditor(dish?: Dish): void {
+    editing = { kind: 'dish', item: dish };
+  }
+
+  function openProductEditor(product?: Product): void {
+    editing = { kind: 'product', item: product };
+  }
+
+  function saved(): void {
+    editing = null;
+    void refresh();
+  }
+
+  function cycleDish(dish: Dish): void {
+    void mutate(() => api.updateDish(dish.id, { status: nextDishStatus(dish.status) }));
+  }
+
+  function cycleProduct(product: Product): void {
+    void mutate(() => api.updateProduct(product.id, { status: nextProductStatus(product.status) }));
+  }
+
+  function removeDish(dish: Dish): void {
+    if (!window.confirm(`Удалить блюдо «${dish.title}»?`)) {
+      return;
+    }
+    void mutate(() => api.deleteDish(dish.id));
+  }
+
+  function removeProduct(product: Product): void {
+    if (!window.confirm(`Удалить продукт «${product.title}»?`)) {
+      return;
+    }
+    void mutate(() => api.deleteProduct(product.id));
+  }
+
+  function linkDish(productId: number, dishId: number): void {
+    void mutate(() => api.createLink(dishId, productId));
+  }
+
+  function unlinkDish(productId: number, dishId: number): void {
+    void mutate(() => api.deleteLink(dishId, productId));
+  }
+</script>
+
+<svelte:head>
+  <title>Стол — Новый год 2027</title>
+</svelte:head>
+
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>Стол</h1>
+      <p class="muted small">Новый год 2027</p>
+    </div>
+    <button
+      type="button"
+      class="primary add"
+      onclick={() => (tab === 'dishes' ? openDishEditor() : openProductEditor())}
+    >
+      + {tab === 'dishes' ? 'Блюдо' : 'Продукт'}
+    </button>
+  </header>
+
+  <nav class="tabs" aria-label="Списки">
+    <button
+      type="button"
+      class={tab === 'dishes' ? 'tab active' : 'tab'}
+      aria-pressed={tab === 'dishes'}
+      onclick={() => (tab = 'dishes')}
+    >
+      Блюда <span class="count">{state.dishes.length}</span>
+    </button>
+    <button
+      type="button"
+      class={tab === 'products' ? 'tab active' : 'tab'}
+      aria-pressed={tab === 'products'}
+      onclick={() => (tab = 'products')}
+    >
+      Продукты <span class="count">{state.products.length}</span>
+    </button>
+  </nav>
+
+  {#if error}
+    <div class="error" role="alert">
+      <span>{error}</span>
+      <button type="button" class="icon" onclick={() => (error = '')} aria-label="Скрыть">
+        ×
+      </button>
+    </div>
+  {/if}
+
+  <main>
+    {#if loading}
+      <p class="empty-box">Загружаю списки…</p>
+    {:else if tab === 'dishes'}
+      {#if state.dishes.length === 0}
+        <div class="empty-box">
+          <p>Пока пусто — добавьте первое блюдо.</p>
+          <button type="button" class="primary" onclick={() => openDishEditor()}>
+            Добавить блюдо
+          </button>
+        </div>
+      {:else}
+        {#each dishGroups as group (group.category)}
+          <section class="group">
+            <h2>
+              {group.category}
+              <span class="count">{group.items.length}</span>
+            </h2>
+            <div class="cards">
+              {#each group.items as dish (dish.id)}
+                <DishCard
+                  {dish}
+                  members={state.members}
+                  onedit={() => openDishEditor(dish)}
+                  ondelete={() => removeDish(dish)}
+                  oncycle={() => cycleDish(dish)}
+                />
+              {/each}
+            </div>
+          </section>
+        {/each}
+      {/if}
+    {:else}
+      {#if state.products.length === 0}
+        <div class="empty-box">
+          <p>Пока пусто — добавьте первый продукт.</p>
+          <button type="button" class="primary" onclick={() => openProductEditor()}>
+            Добавить продукт
+          </button>
+          {#if state.dishes.length === 0}
+            <p class="muted small">
+              Сначала можно добавить блюдо: продукты привязываются к ним.
+            </p>
+          {/if}
+        </div>
+      {:else}
+        {#each productGroups as group (group.category)}
+          <section class="group">
+            <h2>
+              {group.category}
+              <span class="count">{group.items.length}</span>
+            </h2>
+            <div class="cards">
+              {#each group.items as product (product.id)}
+                <ProductCard
+                  {product}
+                  members={state.members}
+                  linked={linkedDishes(product.id)}
+                  available={availableDishes(product.id)}
+                  onedit={() => openProductEditor(product)}
+                  ondelete={() => removeProduct(product)}
+                  oncycle={() => cycleProduct(product)}
+                  onlink={(dishId) => linkDish(product.id, dishId)}
+                  onunlink={(dishId) => unlinkDish(product.id, dishId)}
+                />
+              {/each}
+            </div>
+          </section>
+        {/each}
+      {/if}
+    {/if}
+  </main>
+
+  <footer class="footer muted small">
+    Нажмите на статус, чтобы переключить его. Данные — SQLite, обновление раз в 3 секунды.
+  </footer>
+</div>
+
+{#if editing}
+  {#key editing}
+    <Editor {editing} members={state.members} onclose={() => (editing = null)} onsaved={saved} />
+  {/key}
+{/if}
