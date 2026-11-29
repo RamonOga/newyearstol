@@ -3,15 +3,21 @@
   import Editor from './components/Editor.svelte';
   import ProductCard from './components/ProductCard.svelte';
   import { api, ApiError } from './lib/api';
+  import { authMode } from './lib/auth';
   import { groupByCategory, nextDishStatus, nextProductStatus } from './lib/status';
   import type { Dish, Product, StatePayload } from './lib/types';
 
   type Editing = { kind: 'dish'; item?: Dish } | { kind: 'product'; item?: Product };
 
+  // Режим фиксируется один раз при загрузке: initData из Telegram (заголовок),
+  // dev-ID (локальная разработка) или ничего — тогда показываем экран.
+  const mode = authMode();
+
   let state = $state<StatePayload>({ members: [], dishes: [], products: [], links: [] });
   let tab = $state<'dishes' | 'products'>('dishes');
-  let loading = $state(true);
+  let loading = $state(mode !== 'none');
   let error = $state('');
+  let accessDenied = $state(false);
   let editing = $state<Editing | null>(null);
   let inFlight: Promise<void> | null = null;
 
@@ -48,8 +54,16 @@
       try {
         state = await api.state();
         error = '';
+        accessDenied = false;
       } catch (cause) {
-        error = errorMessage(cause);
+        // 401 — это не «сервер упал», а «вас нет в списке»: отдельный экран,
+        // без пустого списка и без технических подробностей.
+        if (cause instanceof ApiError && cause.status === 401) {
+          accessDenied = true;
+          error = '';
+        } else {
+          error = errorMessage(cause);
+        }
       } finally {
         loading = false;
         inFlight = null;
@@ -69,6 +83,10 @@
   }
 
   $effect(() => {
+    // Без Telegram и без dev-режима запросов не делаем: всё равно 401.
+    if (mode === 'none') {
+      return;
+    }
     void refresh();
     const timer = setInterval(() => void refresh(), 3000);
     return () => clearInterval(timer);
@@ -134,6 +152,25 @@
   <title>Стол — Новый год 2027</title>
 </svelte:head>
 
+{#if mode === 'none'}
+  <div class="screen">
+    <h1>Стол</h1>
+    <p>Откройте приложение из Телеграма.</p>
+    <p class="muted small">
+      Вход — по подписи Telegram, обычная ссылка в браузере доступа не даёт. Если вы
+      разработчик, включите dev-режим (см. README, раздел «Доступ»).
+    </p>
+  </div>
+{:else if accessDenied}
+  <div class="screen" role="alert">
+    <h1>Нет доступа</h1>
+    <p>Это приложение только для участников праздника.</p>
+    <p class="muted small">
+      Попросите добавить ваш Telegram ID в список разрешённых. Проверка идёт при каждом
+      запросе — после добавления страницу можно просто обновить.
+    </p>
+  </div>
+{:else}
 <div class="app">
   <header class="topbar">
     <div>
@@ -254,6 +291,7 @@
     Нажмите на статус, чтобы переключить его. Данные — SQLite, обновление раз в 3 секунды.
   </footer>
 </div>
+{/if}
 
 {#if editing}
   {#key editing}

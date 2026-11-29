@@ -1,26 +1,18 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app';
-import { openDb, type Db } from '../src/db';
 import type { StatePayload } from '../src/routes/state';
+import { createTestContext, type TestContext } from './helpers';
 
-let tempDir: string;
-let db: Db;
+let ctx: TestContext;
 let app: FastifyInstance;
 
 beforeEach(() => {
-  tempDir = mkdtempSync(join(tmpdir(), 'stol-state-'));
-  db = openDb({ path: join(tempDir, 'stol.db'), seed: true });
-  app = buildApp({ db, webRoot: false });
+  ctx = createTestContext();
+  app = ctx.app;
 });
 
 afterEach(async () => {
-  await app.close();
-  db.close();
-  rmSync(tempDir, { recursive: true, force: true });
+  await ctx.close();
 });
 
 describe('GET /api/state', () => {

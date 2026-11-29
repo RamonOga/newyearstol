@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { readAuthConfig } from './auth.js';
 import { openDb } from './db.js';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -33,8 +34,19 @@ function readPort(raw: string | undefined): number {
 async function main(): Promise<void> {
   const host = readHost(process.env.STOL_HOST);
   const port = readPort(process.env.STOL_PORT);
+  const auth = readAuthConfig();
   const db = openDb();
-  const app = buildApp({ db, logger: true });
+  const app = buildApp({ db, auth, logger: true });
+
+  // Fail-closed, но заметно: стартуем всегда, однако без токена/allowlist
+  // все /api/* отвечают 401. Значения не логируются — только факт наличия.
+  if (auth.botToken === null) {
+    app.log.warn('STOL_BOT_TOKEN не задан: /api/* будут отвечать 401');
+  }
+  if (auth.allowedIds.size === 0) {
+    app.log.warn('STOL_ALLOWED_IDS пуст: ни один Telegram ID не допущен');
+  }
+  app.log.info({ devAuth: auth.devAuth }, 'авторизация сконфигурирована');
 
   let stopping = false;
   const shutdown = async (signal: string): Promise<void> => {

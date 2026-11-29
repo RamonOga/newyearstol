@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app';
 import { openDb, type Db } from '../src/db';
 import type { StatePayload } from '../src/model';
+import { initDataHeaders, testAuthConfig } from './auth-helpers';
 
 const tempDirs: string[] = [];
 
@@ -25,13 +26,15 @@ describe('перезапуск процесса', () => {
   it('созданные через API блюдо, продукт и связь переживают переоткрытие SQLite', async () => {
     const dbPath = join(makeTempDir(), 'stol.db');
 
+    const headers = initDataHeaders();
     let db: Db = openDb({ path: dbPath, seed: true });
-    let app: FastifyInstance = buildApp({ db, webRoot: false });
+    let app: FastifyInstance = buildApp({ db, auth: testAuthConfig(), webRoot: false });
 
     try {
       const dish = await app.inject({
         method: 'POST',
         url: '/api/dishes',
+        headers,
         payload: { title: 'Запечённая рыба', category: 'горячее', portions: 3, status: 'agreed' },
       });
       expect(dish.statusCode).toBe(201);
@@ -40,6 +43,7 @@ describe('перезапуск процесса', () => {
       const product = await app.inject({
         method: 'POST',
         url: '/api/products',
+        headers,
         payload: { title: 'Лимон', qty: 2, unit: 'шт', category: 'фрукты' },
       });
       expect(product.statusCode).toBe(201);
@@ -48,6 +52,7 @@ describe('перезапуск процесса', () => {
       const link = await app.inject({
         method: 'POST',
         url: '/api/links',
+        headers,
         payload: { dishId, productId },
       });
       expect(link.statusCode).toBe(201);
@@ -55,6 +60,7 @@ describe('перезапуск процесса', () => {
       const patched = await app.inject({
         method: 'PATCH',
         url: `/api/dishes/${dishId}`,
+        headers,
         payload: { status: 'cooking' },
       });
       expect(patched.statusCode).toBe(200);
@@ -65,9 +71,9 @@ describe('перезапуск процесса', () => {
 
     // Новый процесс: другое соединение к тому же файлу.
     db = openDb({ path: dbPath, seed: true });
-    app = buildApp({ db, webRoot: false });
+    app = buildApp({ db, auth: testAuthConfig(), webRoot: false });
     try {
-      const response = await app.inject({ method: 'GET', url: '/api/state' });
+      const response = await app.inject({ method: 'GET', url: '/api/state', headers });
       expect(response.statusCode).toBe(200);
       const state = response.json() as StatePayload;
 

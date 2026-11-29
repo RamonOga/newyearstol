@@ -3,15 +3,19 @@ import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { authenticate, UNAUTHORIZED_MESSAGE, type AuthConfig } from './auth.js';
 import type { Db } from './db.js';
 import { ApiError } from './validation.js';
 import { dishRoutes } from './routes/dishes.js';
+import { healthRoutes } from './routes/health.js';
 import { linkRoutes } from './routes/links.js';
 import { productRoutes } from './routes/products.js';
 import { stateRoutes } from './routes/state.js';
 
 export interface BuildAppOptions {
   db: Db;
+  /** Параметры авторизации: токен, allowlist, dev-режим, часы. */
+  auth: AuthConfig;
   /** Логи Fastify (pino). В тестах выключены, на сервере включены. */
   logger?: boolean;
   /**
@@ -19,6 +23,12 @@ export interface BuildAppOptions {
    * `false` отключает статику (тесты API).
    */
   webRoot?: string | false;
+}
+
+/** Защищается весь `/api`, включая `/api` и несуществующие `/api/*`. */
+function isApiUrl(url: string): boolean {
+  const path = url.split('?')[0] ?? url;
+  return path === '/api' || path.startsWith('/api/');
 }
 
 /** Каталог `dist/web` рядом с текущим модулем: в dev он пуст, в prod — собран. */
@@ -36,6 +46,33 @@ function defaultWebRoot(): string {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({ logger: options.logger ?? false });
 
+  // Хук ставится до маршрутов: Fastify применяет onRequest в момент
+  // регистрации маршрута. Публичны только /health и статика SPA — иначе
+  // Mini App не загрузит даже индекс.
+  app.addHook('onRequest', async (request) => {
+    if (!isApiUrl(request.raw.url ?? '')) {
+      return;
+    }
+
+    const result = authenticate(request.headers, options.auth);
+    if (result.ok) {
+      return;
+    }
+
+    // Причина — только в лог: снаружи все отказы неразличимы.
+    request.log.warn(
+      {
+        reason: result.reason,
+        method: request.method,
+        url: request.url,
+        ip: request.ip,
+      },
+      'отказано в доступе',
+    );
+    throw new ApiError(401, 'UNAUTHORIZED', UNAUTHORIZED_MESSAGE);
+  });
+
+  app.register(healthRoutes);
   app.register(stateRoutes, { db: options.db });
   app.register(dishRoutes, { db: options.db });
   app.register(productRoutes, { db: options.db });

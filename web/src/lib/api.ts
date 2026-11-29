@@ -1,3 +1,4 @@
+import { authHeaders } from './auth';
 import type {
   Dish,
   DishInput,
@@ -22,8 +23,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  // Авторизация уходит заголовком: initData из Telegram (или dev-ID локально).
+  // Query не используем — она оседает в логах прокси и в истории.
   const headers: Record<string, string> = {
     accept: 'application/json',
+    ...authHeaders(),
     ...((init.headers as Record<string, string> | undefined) ?? {}),
   };
 
