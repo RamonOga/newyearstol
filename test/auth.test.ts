@@ -284,6 +284,12 @@ describe('границы публичности', () => {
     { method: 'DELETE', url: '/api/products/3' },
     { method: 'POST', url: '/api/links', payload: { dishId: 1, productId: 1 } },
     { method: 'DELETE', url: '/api/links', payload: { dishId: 1, productId: 3 } },
+    {
+      method: 'POST',
+      url: '/api/comments',
+      payload: { targetType: 'dish', targetId: 1, text: 'Без подписи нельзя' },
+    },
+    { method: 'DELETE', url: '/api/comments/1' },
   ];
 
   it('каждый маршрут /api без подписи → 401, данные не меняются', async () => {

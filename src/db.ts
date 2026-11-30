@@ -6,7 +6,10 @@ import { dirname, resolve } from 'node:path';
 export const DEFAULT_DB_PATH = './data/stol.db';
 
 /** Версия схемы в PRAGMA user_version. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+/** Частичный уникальный индекс на members.tg_user_id (схема v3). */
+export const MEMBERS_TG_USER_ID_INDEX = 'idx_members_tg_user_id';
 
 export type Db = Database.Database;
 
@@ -125,6 +128,18 @@ DROP TABLE products;
 ALTER TABLE products_new RENAME TO products;
 `;
 
+/**
+ * v3: участник Telegram однозначно определяется tg_user_id, но NULL (seed,
+ * «участник без Telegram») дублей не запрещает. Поэтому индекс частичный:
+ * уникальность только среди строк, где tg_user_id задан. IF NOT EXISTS —
+ * у старых БД схема v1 уже содержала inline UNIQUE, повторная миграция не
+ * должна падать, а таблица members не пересобирается (данные не трогаем).
+ */
+const SCHEMA_V3 = `
+CREATE UNIQUE INDEX IF NOT EXISTS ${MEMBERS_TG_USER_ID_INDEX}
+  ON members(tg_user_id) WHERE tg_user_id IS NOT NULL;
+`;
+
 /** Идемпотентная миграция по PRAGMA user_version. */
 export function migrate(db: Db): void {
   const current = db.pragma('user_version', { simple: true }) as number;
@@ -144,6 +159,10 @@ export function migrate(db: Db): void {
       if (current < 2) {
         db.exec(SCHEMA_V2);
         db.pragma('user_version = 2');
+      }
+      if (current < 3) {
+        db.exec(SCHEMA_V3);
+        db.pragma('user_version = 3');
       }
     })();
   } finally {

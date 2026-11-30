@@ -141,11 +141,12 @@ export const dishRoutes: FastifyPluginAsync<DishRoutesOptions> = async (app, opt
   app.delete<{ Params: { id: string } }>('/api/dishes/:id', async (request, reply) => {
     const id = parsePositiveId(request.params.id, 'id');
 
-    // Каскад на уровне запроса: явно чистим связи, не надеясь только на
-    // ON DELETE CASCADE (схема v1/v2 её содержит, но поведение не должно
-    // зависеть от того, как открыта БД).
+    // Каскад на уровне запроса: явно чистим связи и комментарии, не надеясь
+    // только на ON DELETE CASCADE. Для comments внешнего ключа нет (цель
+    // полиморфная — блюдо или продукт), поэтому висячие строки убрал бы никто.
     const removed = db.transaction(() => {
       db.prepare('DELETE FROM dish_product WHERE dish_id = ?').run(id);
+      db.prepare("DELETE FROM comments WHERE target_type = 'dish' AND target_id = ?").run(id);
       return db.prepare('DELETE FROM dishes WHERE id = ?').run(id).changes;
     })();
 

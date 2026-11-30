@@ -508,3 +508,80 @@ label {
 .hint {
   margin-top: 2px;
 }
+
+/* Тред комментариев под блюдом/продуктом. */
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.thread-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.thread-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.thread-author {
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.thread-time {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.thread-delete {
+  margin-left: auto;
+  padding: 0 4px;
+  font-size: 1.05rem;
+}
+
+.thread-text {
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thread-empty {
+  margin: 0;
+}
+
+.thread-form {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.thread-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-form button {
+  flex: none;
+}
+

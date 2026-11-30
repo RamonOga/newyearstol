@@ -148,8 +148,11 @@ export const productRoutes: FastifyPluginAsync<ProductRoutesOptions> = async (ap
   app.delete<{ Params: { id: string } }>('/api/products/:id', async (request, reply) => {
     const id = parsePositiveId(request.params.id, 'id');
 
+    // Комментарии к продукту живут полиморфно (target_type = 'product'),
+    // внешнего ключа нет — удаляем их в той же транзакции, что и строку.
     const removed = db.transaction(() => {
       db.prepare('DELETE FROM dish_product WHERE product_id = ?').run(id);
+      db.prepare("DELETE FROM comments WHERE target_type = 'product' AND target_id = ?").run(id);
       return db.prepare('DELETE FROM products WHERE id = ?').run(id).changes;
     })();
 

@@ -3,6 +3,8 @@ import type { Db } from '../db.js';
 import { readState } from '../model.js';
 
 export type {
+  CommentDto,
+  CommentTargetType,
   DishDto,
   DishProductLinkDto,
   DishStatus,

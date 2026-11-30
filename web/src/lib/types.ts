@@ -36,11 +36,25 @@ export interface Link {
   productId: number;
 }
 
+export const COMMENT_TARGET_TYPES = ['dish', 'product'] as const;
+
+export type CommentTargetType = (typeof COMMENT_TARGET_TYPES)[number];
+
+export interface Comment {
+  id: number;
+  targetType: CommentTargetType;
+  targetId: number;
+  memberId: number | null;
+  text: string;
+  createdAt: string;
+}
+
 export interface StatePayload {
   members: Member[];
   dishes: Dish[];
   products: Product[];
   links: Link[];
+  comments: Comment[];
 }
 
 export interface DishInput {

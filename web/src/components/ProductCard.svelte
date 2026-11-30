@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Dish, Member, Product } from '../lib/types';
+  import CommentThread from './CommentThread.svelte';
+  import type { Comment, Dish, Member, Product } from '../lib/types';
   import { plural, productStatusHint, productStatusLabel } from '../lib/status';
 
   interface Props {
@@ -7,11 +8,15 @@
     members: Member[];
     linked: Dish[];
     available: Dish[];
+    comments: Comment[];
+    myMemberId: number | null;
     onedit: () => void;
     ondelete: () => void;
     oncycle: () => void;
     onlink: (dishId: number) => void;
     onunlink: (dishId: number) => void;
+    oncomment: (text: string) => Promise<boolean>;
+    onremovecomment: (id: number) => void;
   }
 
   let {
@@ -19,11 +24,15 @@
     members,
     linked,
     available,
+    comments,
+    myMemberId,
     onedit,
     ondelete,
     oncycle,
     onlink,
     onunlink,
+    oncomment,
+    onremovecomment,
   }: Props = $props();
 
   let target = $state('');
@@ -99,6 +108,14 @@
       <p class="muted small">Пока не привязан ни к одному блюду.</p>
     {/if}
   </div>
+
+  <CommentThread
+    {comments}
+    {members}
+    {myMemberId}
+    onadd={oncomment}
+    onremove={onremovecomment}
+  />
 
   <div class="card-actions">
     <button type="button" class="ghost" onclick={onedit}>Изменить</button>
