@@ -10,9 +10,11 @@
       content="Стол — два списка к празднику: блюда и продукты."
     />
     <title>Стол</title>
-    <!-- Официальный скрипт Telegram: без него window.Telegram.WebApp нет.
-         Вне Телеграма он не нужен, приложение покажет экран «откройте из Телеграма». -->
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <!-- Официальный скрипт Telegram создаёт window.Telegram.WebApp, но он
+         НЕ обязателен: telegram.org в России недоступен, и `async` не даёт
+         таймауту загрузки блокировать рендер и старт SPA. Подпись в этом
+         случае берётся из #tgWebAppData (см. web/src/lib/telegram.ts). -->
+    <script async src="https://telegram.org/js/telegram-web-app.js"></script>
   </head>
   <body>
     <div id="app"></div>
