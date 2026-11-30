@@ -1,0 +1,8 @@
+# Настройки pnpm для проекта (pnpm 11 читает их отсюда, не из .npmrc).
+# store внутри проекта: в песочнице ~/.local/share/pnpm только для чтения.
+storeDir: .pnpm-store
+
+# Нативному better-sqlite3 и esbuild (через него работает vitest) нужны install-скрипты.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
