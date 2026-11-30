@@ -24,11 +24,20 @@ describe('GET /api/state', () => {
 
     const body = response.json() as StatePayload;
 
-    expect(Object.keys(body).sort()).toEqual(['dishes', 'links', 'members', 'products']);
+    expect(Object.keys(body).sort()).toEqual([
+      'comments',
+      'dishes',
+      'links',
+      'members',
+      'products',
+    ]);
     expect(body).toEqual({
+      // Третий участник появляется сам: подпись тестового пользователя
+      // (id 1001, first_name «Тест») прошла upsert при первом же запросе.
       members: [
         { id: 1, tgUserId: null, name: 'Аня' },
         { id: 2, tgUserId: null, name: 'Борис' },
+        { id: 3, tgUserId: 1001, name: 'Тест' },
       ],
       dishes: [
         {
@@ -83,16 +92,19 @@ describe('GET /api/state', () => {
         },
       ],
       links: [{ dishId: 1, productId: 3 }],
+      comments: [],
     });
   });
 
-  it('количество строк совпадает с seed: 2 / 2 / 3 / 1', async () => {
+  it('количество строк: seed 2 + подписавшийся участник, 2 / 3 / 1 / 0', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/state' });
     const body = response.json() as StatePayload;
 
-    expect(body.members).toHaveLength(2);
+    expect(body.members).toHaveLength(3);
+    expect(body.members.filter((member) => member.tgUserId === 1001)).toHaveLength(1);
     expect(body.dishes).toHaveLength(2);
     expect(body.products).toHaveLength(3);
     expect(body.links).toHaveLength(1);
+    expect(body.comments).toEqual([]);
   });
 });

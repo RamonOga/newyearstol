@@ -1,5 +1,7 @@
 import { authHeaders } from './auth';
 import type {
+  Comment,
+  CommentTargetType,
   Dish,
   DishInput,
   Link,
@@ -86,4 +88,15 @@ export const api = {
     request<Link>('/api/links', json('POST', { dishId, productId })),
   deleteLink: (dishId: number, productId: number): Promise<void> =>
     request<void>('/api/links', json('DELETE', { dishId, productId })),
+
+  // Автор комментария на сервере берётся из подписи, поэтому memberId в теле
+  // не отправляем.
+  createComment: (
+    targetType: CommentTargetType,
+    targetId: number,
+    text: string,
+  ): Promise<Comment> =>
+    request<Comment>('/api/comments', json('POST', { targetType, targetId, text })),
+  deleteComment: (id: number): Promise<void> =>
+    request<void>(`/api/comments/${id}`, json('DELETE')),
 };

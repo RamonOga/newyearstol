@@ -41,7 +41,7 @@ export type AuthFailureReason =
   | 'bad-dev-id';
 
 export type AuthResult =
-  | { ok: true; userId: number; source: AuthSource }
+  | { ok: true; userId: number; name: string; source: AuthSource }
   | { ok: false; reason: AuthFailureReason };
 
 export interface AuthConfig {
@@ -157,8 +157,17 @@ function dataCheckString(fields: Map<string, string>): string {
     .join('\n');
 }
 
-/** `user` из initData — JSON с числовым `id`. */
-function readUserId(raw: string | undefined): number | null {
+interface TelegramUser {
+  id: number;
+  name: string;
+}
+
+/**
+ * `user` из initData — JSON с числовым `id` и именем. Имя для `members` —
+ * `first_name` + `last_name`, обрезанные и сжатые до одного пробела; если
+ * Telegram имени не дал, остаётся непустой запасной вариант.
+ */
+function readUser(raw: string | undefined): TelegramUser | null {
   if (raw === undefined || raw === '') {
     return null;
   }
@@ -171,8 +180,21 @@ function readUserId(raw: string | undefined): number | null {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return null;
   }
-  const id = (parsed as Record<string, unknown>).id;
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+  const record = parsed as Record<string, unknown>;
+  const id = record.id;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  for (const key of ['first_name', 'last_name']) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      parts.push(value);
+    }
+  }
+  const name = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return { id, name: name === '' ? `Пользователь ${id}` : name };
 }
 
 /**
@@ -212,16 +234,16 @@ export function verifyInitData(initData: string, config: AuthConfig): AuthResult
     return { ok: false, reason: 'stale-auth-date' };
   }
 
-  const userId = readUserId(fields.get('user'));
-  if (userId === null) {
+  const user = readUser(fields.get('user'));
+  if (user === null) {
     return { ok: false, reason: 'malformed-init-data' };
   }
 
-  if (!config.allowedIds.has(userId)) {
+  if (!config.allowedIds.has(user.id)) {
     return { ok: false, reason: 'not-allowed' };
   }
 
-  return { ok: true, userId, source: 'telegram' };
+  return { ok: true, userId: user.id, name: user.name, source: 'telegram' };
 }
 
 function headerValue(
@@ -269,5 +291,7 @@ export function authenticate(
   if (!config.allowedIds.has(devId)) {
     return { ok: false, reason: 'not-allowed' };
   }
-  return { ok: true, userId: devId, source: 'dev' };
+  // Dev-режим подписи не имеет, имени из Telegram тоже: запасное имя, чтобы
+  // участник и его комментарии были видимы в локальном браузере.
+  return { ok: true, userId: devId, name: `Пользователь ${devId}`, source: 'dev' };
 }

@@ -5,12 +5,26 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authenticate, UNAUTHORIZED_MESSAGE, type AuthConfig } from './auth.js';
 import type { Db } from './db.js';
+import { upsertMember } from './members.js';
+import type { MemberDto } from './model.js';
 import { ApiError } from './validation.js';
+import { commentRoutes } from './routes/comments.js';
 import { dishRoutes } from './routes/dishes.js';
 import { healthRoutes } from './routes/health.js';
 import { linkRoutes } from './routes/links.js';
 import { productRoutes } from './routes/products.js';
 import { stateRoutes } from './routes/state.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /**
+     * Участник, которому соответствует подпись текущего запроса. Ставится в
+     * onRequest после успешной авторизации (upsert по tg_user_id). В
+     * публичных маршрутах и при 401 отсутствует.
+     */
+    stolMember?: MemberDto;
+  }
+}
 
 export interface BuildAppOptions {
   db: Db;
@@ -64,6 +78,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
     const result = authenticate(request.headers, options.auth);
     if (result.ok) {
+      // Участники появляются сами из Телеграма (этап 3). Upsert идемпотентен:
+      // повторный запрос не создаёт дубль, а запись — только при смене имени.
+      request.stolMember = upsertMember(options.db, result.userId, result.name);
       return;
     }
 
@@ -85,6 +102,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   app.register(dishRoutes, { db: options.db });
   app.register(productRoutes, { db: options.db });
   app.register(linkRoutes, { db: options.db });
+  app.register(commentRoutes, { db: options.db });
 
   const webRoot = options.webRoot === undefined ? defaultWebRoot() : options.webRoot;
   const serveStatic =

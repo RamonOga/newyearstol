@@ -45,3 +45,44 @@ export function authHeaders(): Record<string, string> {
 
   return {};
 }
+
+/** `user.id` из initData: чей это участник. `null` в режиме none/битых данных. */
+function telegramUserId(initData: string): number | null {
+  for (const pair of initData.split('&')) {
+    const separator = pair.indexOf('=');
+    if (separator <= 0 || pair.slice(0, separator) !== 'user') {
+      continue;
+    }
+    try {
+      const value = decodeURIComponent(pair.slice(separator + 1).replace(/\+/g, ' '));
+      const parsed: unknown = JSON.parse(value);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return null;
+      }
+      const id = (parsed as Record<string, unknown>).id;
+      return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Telegram ID текущего пользователя — по нему SPA находит свою строку в
+ * `members`, чтобы показать, какие комментарии можно удалить. В dev-режиме
+ * берётся тот ID, который уходит заголовком. Ничего не сохраняется.
+ */
+export function currentTelegramUserId(): number | null {
+  const initData = telegramInitData();
+  if (initData !== '') {
+    return telegramUserId(initData);
+  }
+
+  const devId = devUserId();
+  if (devId === '') {
+    return null;
+  }
+  const parsed = Number(devId);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}

@@ -89,8 +89,12 @@ describe('перезапуск процесса', () => {
         ),
       ).toBe(true);
 
-      // Seed не добавил дублей при повторном открытии.
-      expect(state.members).toHaveLength(2);
+      // Seed не добавил дублей; подписавшийся участник один, а не по копии
+      // на каждый запрос/перезапуск.
+      expect(state.members).toHaveLength(3);
+      expect(
+        state.members.filter((member) => member.tgUserId !== null),
+      ).toHaveLength(1);
     } finally {
       await app.close();
       db.close();

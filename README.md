@@ -1,8 +1,9 @@
-# Стол — этапы 1–2c: два списка, доступ по Telegram и деплой
+# Стол — этапы 1–3: два списка, доступ по Telegram, участники и комментарии
 
 Планирование праздничного стола: **блюда** и **продукты** двумя списками,
-связь многие-ко-многим, обновление без перезагрузки страницы. Бэкенд и SPA
-живут в одном процессе: Fastify отдаёт JSON API и собранную статику.
+связь многие-ко-многим, тред комментариев у каждого пункта, обновление без
+перезагрузки страницы. Бэкенд и SPA живут в одном процессе: Fastify отдаёт
+JSON API и собранную статику.
 
 Доступ — только Telegram Mini App: каждый `/api/*` требует валидной подписи
 `initData` (HMAC-SHA256 по токену бота) и ID из allowlist. Без токена и списка
@@ -121,7 +122,7 @@ curl -s localhost:9001/api/state     # 401 без подписи
 | Метод | Путь | Успех | Тело / поля |
 |---|---|---|---|
 | `GET` | `/health` | `200` → `{status:"ok"}` | публичный, без авторизации |
-| `GET` | `/api/state` | `200` → `{members, dishes, products, links}` | — |
+| `GET` | `/api/state` | `200` → `{members, dishes, products, links, comments}` | — |
 | `POST` | `/api/dishes` | `201` → блюдо | `title, category, cookId, status, portions, note` |
 | `PATCH` | `/api/dishes/:id` | `200` → блюдо | любое подмножество полей |
 | `DELETE` | `/api/dishes/:id` | `204`, тело пустое | — |
@@ -130,6 +131,8 @@ curl -s localhost:9001/api/state     # 401 без подписи
 | `DELETE` | `/api/products/:id` | `204`, тело пустое | — |
 | `POST` | `/api/links` | `201` — создана, `200` — уже была | `{dishId, productId}` |
 | `DELETE` | `/api/links` | `204`, тело пустое | `{dishId, productId}` в теле **или** query |
+| `POST` | `/api/comments` | `201` → комментарий | `{targetType:"dish"\|"product", targetId, text}` |
+| `DELETE` | `/api/comments/:id` | `204`, тело пустое | только автор комментария |
 
 Примеры:
 
@@ -164,6 +167,9 @@ curl -s -X DELETE 'localhost:9001/api/links?dishId=1&productId=3'
 | неизвестный `dishId`/`productId` в `/api/links` | `404 NOT_FOUND` |
 | `PATCH`/`DELETE` несуществующего блюда/продукта | `404 NOT_FOUND` |
 | `DELETE /api/links` для несуществующей пары | `404 NOT_FOUND` |
+| пустой/пробельный `text`, `text` длиннее 500, неизвестный `targetType`, плохой `targetId` | `400 VALIDATION_ERROR` |
+| несуществующий `targetId` (блюдо/продукт) | `404 NOT_FOUND` |
+| `DELETE /api/comments/:id` чужого или несуществующего | `404 NOT_FOUND` (неразличимы) |
 | битый JSON | `400 INVALID_JSON` |
 | не `application/json` на POST/PATCH | `415 UNSUPPORTED_MEDIA_TYPE` |
 | неизвестный маршрут | `404 NOT_FOUND` |
@@ -184,10 +190,19 @@ curl -s -X DELETE 'localhost:9001/api/links?dishId=1&productId=3'
 * `cookId`/`buyerId` — целое `≥ 1` или `null` (снять назначение).
 * неизвестные поля в JSON игнорируются; `PATCH` без известных полей → `400`.
 * id в пути — целое `≥ 1`; `abc` → `400`, отсутствующий числовой id → `404`.
+* `text` комментария — строка; пробелы по краям срезаются; пустая → `400`,
+  длиннее 500 символов → `400`.
+* `targetType` — только `dish|product`; `targetId` — существующее блюдо/продукт,
+  иначе `404`.
+* автор комментария — **всегда** участник из `initData`, поле `memberId` в теле
+  игнорируется: иначе можно было бы подписаться чужим именем.
+* `DELETE /api/comments/:id` удаляет только свой комментарий; чужой и
+  несуществующий снаружи неразличимы (тот же `404` и то же тело).
 
-Удаление блюда/продукта в одной транзакции чистит `dish_product` и удаляет
-строку (плюс в схеме есть `FOREIGN KEY ... ON DELETE CASCADE`). Висячих связей
-не остаётся — это закреплено тестом.
+Удаление блюда/продукта в одной транзакции чистит `dish_product`, комментарии
+этой цели (`comments` полиморфны, внешнего ключа у них нет) и удаляет строку
+(плюс в схеме есть `FOREIGN KEY ... ON DELETE CASCADE`). Висячих связей и
+комментариев не остаётся — это закреплено тестами.
 
 ## Доступ (этап 2b)
 
@@ -196,6 +211,16 @@ curl -s -X DELETE 'localhost:9001/api/links?dishId=1&productId=3'
 какие маршруты есть). Публичны только статика SPA (`/`, `/assets/*`) и
 `GET /health` — иначе Mini App не загрузится и не сможет показать экран
 «нет доступа».
+
+### Участники из Telegram (этап 3)
+
+Отдельной регистрации нет: при первом же аутентифицированном запросе строка в
+`members` создаётся по `tg_user_id`, имя — `user.first_name` + `user.last_name`
+из `initData` (пробелы обрезаны и сжаты). Повторный запрос дубля не создаёт, а
+пишет в БД только при смене имени. Поэтому участники сразу видны в
+`/api/state`, и поля «кто готовит» / «кто покупает» работают. Уникальность
+держит частичный индекс `idx_members_tg_user_id` (NULL — seed-участники — не
+конфликтуют).
 
 ### Проверка initData
 
@@ -275,6 +300,10 @@ ID не задан, дев-заголовок не отправляется во
 * статус переключается нажатием на чип по кругу:
   `idea → agreed → cooking → done`, `need → in_cart → bought`;
 * удаление — с подтверждением;
+* под блюдом и продуктом — тред комментариев: автор, время, текст, поле
+  «Написать комментарий…»; удалить можно только свой комментарий;
+* тред обновляется вместе с состоянием (тот же опрос раз в 3 секунды);
+  текст поля живёт в памяти компонента, в `localStorage` ничего не пишется;
 * у продукта видно «Для блюд: …», привязка/отвязка блюда — там же;
 * пустые состояния с подсказкой («Пока пусто — добавьте первое блюдо»);
 * mobile-first, тёмная тема, одна колонка на телефоне и две на широком экране;
@@ -348,24 +377,30 @@ comments(id, target_type, target_id, member_id, text, created_at)
 `event_id` намеренно нет: праздник пока один. Версия схемы — `PRAGMA
 user_version`; миграция идемпотентна. **Версия 2** разрешает `qty = 0`
 (в v1 было `qty > 0`); существующая БД v1 пересобирает таблицу `products` с
-сохранением id, данных и связей `dish_product`.
+сохранением id, данных и связей `dish_product`. **Версия 3** добавляет
+частичный уникальный индекс `idx_members_tg_user_id ON members(tg_user_id)
+WHERE tg_user_id IS NOT NULL` — таблица `members` не пересобирается, данные
+не трогаются.
 
 ## Структура
 
 ```
-src/db.ts                открытие БД, миграции v1→v2, seed
-src/model.ts             DTO и чтение состояния
+src/db.ts                открытие БД, миграции v1→v3, seed
+src/model.ts             DTO и чтение состояния (включая комментарии)
 src/validation.ts        ApiError и ручные проверки полей
-src/auth.ts              initData: HMAC-SHA256, auth_date, allowlist, dev-режим
+src/auth.ts              initData: HMAC-SHA256, auth_date, allowlist, dev-режим, имя
+src/members.ts           идемпотентный upsert участника по tg_user_id
 src/config.ts            listen: loopback или контейнерный 0.0.0.0 (два env-флага)
-src/app.ts               сборка Fastify, авторизация /api, маршруты, статика, ошибки
+src/app.ts               сборка Fastify, авторизация /api, upsert участника, маршруты
 src/server.ts            listen + loopback-guard + env авторизации
 src/routes/health.ts     GET /health (публичный)
 src/routes/state.ts      GET /api/state
-src/routes/dishes.ts     POST/PATCH/DELETE /api/dishes
-src/routes/products.ts   POST/PATCH/DELETE /api/products
+src/routes/dishes.ts     POST/PATCH/DELETE /api/dishes (+ каскад комментариев)
+src/routes/products.ts   POST/PATCH/DELETE /api/products (+ каскад комментариев)
 src/routes/links.ts      POST/DELETE /api/links
+src/routes/comments.ts   POST/DELETE /api/comments (автор — из подписи)
 web/                     Svelte SPA (index.html, src/, svelte.config.js)
+web/src/components/CommentThread.svelte  тред: автор, время, текст, «Написать»
 web/src/lib/telegram.ts  window.Telegram.WebApp: ready/expand, initData
 web/src/lib/auth.ts      режим SPA: initData, dev-заголовок или экран
 vite.config.ts           root=web, outDir=dist/web, proxy /api → 9001
@@ -377,12 +412,15 @@ test/                    vitest: API через inject, БД во временн
 
 ## Тесты
 
-**77 тестов в 9 файлах**: `state`, `dishes`, `products`, `links`, `db`
-(миграции, seed, CHECK), `persistence` (данные переживают переоткрытие
-SQLite), `static` (SPA публична, `/api` — нет), `auth` (27 тестов: подпись,
-`auth_date`, allowlist, dev-режим, границы публичности) и `config` (14 тестов:
-loopback-режим по умолчанию, контейнерный `0.0.0.0` только парой флагов,
-`trustProxy` и `X-Forwarded-For`).
+**113 тестов в 13 файлах**: `state`, `dishes`, `products`, `links`, `db`
+(миграции v1→v3, seed, CHECK, частичный уникальный индекс), `members`
+(создание, повтор без дублей и лишних записей, смена имени, имя без подписи),
+`comments` (создание, валидация, 404 на чужое/несуществующее, сортировка,
+каскад), `persistence` (данные переживают переоткрытие SQLite), `static` (SPA
+публична, `/api` — нет), `auth` (27 тестов: подпись, `auth_date`, allowlist,
+dev-режим, границы публичности) и `config` (14 тестов: loopback-режим по
+умолчанию, контейнерный `0.0.0.0` только парой флагов, `trustProxy` и
+`X-Forwarded-For`).
 
 Тесты авторизации собирают `initData` **своей** реализацией алгоритма
 (`test/auth-helpers.ts`) с подставным токеном `123456:TEST-TOKEN`: если
@@ -392,7 +430,7 @@ loopback-режим по умолчанию, контейнерный `0.0.0.0` 
 (и ровно 24 ч — ещё `200`); чужой ID → `401`; пустой allowlist → `401`;
 нет заголовка → `401`; нет токена бота → `401`; dev-заголовок при выключенном
 режиме → `401`, при включённом и ID из allowlist → `200`; ответы «плохая
-подпись» и «чужой ID» побайтово одинаковы; все 11 маршрутов `/api` без
+подпись» и «чужой ID» побайтово одинаковы; все 13 маршрутов `/api` без
 подписи отдают `401` и не меняют данные.
 
 Тесты CRUD работают с включённой авторизацией: `createTestContext`

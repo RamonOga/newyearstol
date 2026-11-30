@@ -3,7 +3,13 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openDb, resolveDbPath, seedDb, type Db } from '../src/db';
+import {
+  MEMBERS_TG_USER_ID_INDEX,
+  openDb,
+  resolveDbPath,
+  seedDb,
+  type Db,
+} from '../src/db';
 
 const tempDirs: string[] = [];
 
@@ -129,6 +135,14 @@ describe('создание и миграция БД', () => {
       for (const table of tableNames(db)) {
         expect(columnNames(db, table)).not.toContain('event_id');
       }
+
+      // v3: частичный уникальный индекс на tg_user_id.
+      const indexes = db
+        .prepare("SELECT name, \"partial\" FROM pragma_index_list('members')")
+        .all() as { name: string; partial: number }[];
+      const tgIndex = indexes.find((index) => index.name === MEMBERS_TG_USER_ID_INDEX);
+      expect(tgIndex).toBeDefined();
+      expect(tgIndex?.partial).toBe(1);
     } finally {
       db.close();
     }
@@ -168,10 +182,10 @@ describe('создание и миграция БД', () => {
     }
   });
 
-  it('схема v2: qty = 0 разрешён, отрицательный qty — нет', () => {
+  it('схема v3: qty = 0 разрешён, отрицательный qty — нет', () => {
     const db = openDb({ path: join(makeTempDir('stol-qty-'), 'stol.db'), seed: false });
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(2);
+      expect(db.pragma('user_version', { simple: true })).toBe(3);
       const info = db
         .prepare("INSERT INTO products (title, qty) VALUES ('Соль', 0)")
         .run();
@@ -184,7 +198,57 @@ describe('создание и миграция БД', () => {
     }
   });
 
-  it('мигрирует БД v1 на v2, сохраняя id продуктов и связи', () => {
+  it('схема v3: tg_user_id уникален, NULL можно повторять', () => {
+    const db = openDb({ path: join(makeTempDir('stol-members-'), 'stol.db'), seed: false });
+    try {
+      db.prepare("INSERT INTO members (tg_user_id, name) VALUES (NULL, 'Аня')").run();
+      db.prepare("INSERT INTO members (tg_user_id, name) VALUES (NULL, 'Борис')").run();
+      db.prepare("INSERT INTO members (tg_user_id, name) VALUES (42, 'Пётр')").run();
+
+      expect(() =>
+        db.prepare("INSERT INTO members (tg_user_id, name) VALUES (42, 'Другой')").run(),
+      ).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('мигрирует БД v2 на v3, сохраняя участников, блюда и продукты', () => {
+    const dbPath = join(makeTempDir('stol-migrate-v3-'), 'stol.db');
+
+    // Свежая БД приводится к состоянию v2: индекса v3 нет, user_version = 2.
+    const first = openDb({ path: dbPath, seed: true });
+    try {
+      first.exec(`DROP INDEX ${MEMBERS_TG_USER_ID_INDEX}; PRAGMA user_version = 2;`);
+      first
+        .prepare("INSERT INTO members (tg_user_id, name) VALUES (42, 'Пётр')")
+        .run();
+    } finally {
+      first.close();
+    }
+
+    const db = openDb({ path: dbPath, seed: false });
+    try {
+      expect(db.pragma('user_version', { simple: true })).toBe(3);
+      expect(counts(db)).toEqual({ members: 3, dishes: 2, products: 3, links: 1 });
+
+      const member = db.prepare('SELECT tg_user_id, name FROM members WHERE id = 3').get();
+      expect(member).toEqual({ tg_user_id: 42, name: 'Пётр' });
+
+      const indexes = db
+        .prepare("SELECT name, \"partial\" FROM pragma_index_list('members')")
+        .all() as { name: string; partial: number }[];
+      expect(indexes.some((index) => index.name === MEMBERS_TG_USER_ID_INDEX)).toBe(true);
+
+      expect(() =>
+        db.prepare("INSERT INTO members (tg_user_id, name) VALUES (42, 'Другой')").run(),
+      ).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('мигрирует БД v1 на v3, сохраняя id продуктов и связи', () => {
     const dbPath = join(makeTempDir('stol-migrate-'), 'stol.db');
 
     // Минимальная копия схемы v1: products с CHECK (qty > 0).
@@ -224,7 +288,7 @@ describe('создание и миграция БД', () => {
 
     const db = openDb({ path: dbPath, seed: false });
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(2);
+      expect(db.pragma('user_version', { simple: true })).toBe(3);
 
       const product = db.prepare('SELECT id, title, qty FROM products WHERE id = 7').get() as {
         id: number;

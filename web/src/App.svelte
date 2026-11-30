@@ -3,17 +3,25 @@
   import Editor from './components/Editor.svelte';
   import ProductCard from './components/ProductCard.svelte';
   import { api, ApiError } from './lib/api';
-  import { authMode } from './lib/auth';
+  import { authMode, currentTelegramUserId } from './lib/auth';
   import { groupByCategory, nextDishStatus, nextProductStatus } from './lib/status';
-  import type { Dish, Product, StatePayload } from './lib/types';
+  import type { Comment, CommentTargetType, Dish, Product, StatePayload } from './lib/types';
 
   type Editing = { kind: 'dish'; item?: Dish } | { kind: 'product'; item?: Product };
 
   // Режим фиксируется один раз при загрузке: initData из Telegram (заголовок),
   // dev-ID (локальная разработка) или ничего — тогда показываем экран.
   const mode = authMode();
+  // Чей это участник: по ID SPA понимает, какие комментарии можно удалять.
+  const myTgUserId = currentTelegramUserId();
 
-  let state = $state<StatePayload>({ members: [], dishes: [], products: [], links: [] });
+  let state = $state<StatePayload>({
+    members: [],
+    dishes: [],
+    products: [],
+    links: [],
+    comments: [],
+  });
   let tab = $state<'dishes' | 'products'>('dishes');
   let loading = $state(mode !== 'none');
   let error = $state('');
@@ -23,6 +31,11 @@
 
   const dishGroups = $derived(groupByCategory(state.dishes));
   const productGroups = $derived(groupByCategory(state.products));
+  const myMemberId = $derived(
+    myTgUserId === null
+      ? null
+      : (state.members.find((member) => member.tgUserId === myTgUserId)?.id ?? null),
+  );
   const linksByProduct = $derived.by(() => {
     const map = new Map<number, number[]>();
     for (const link of state.links) {
@@ -146,6 +159,36 @@
   function unlinkDish(productId: number, dishId: number): void {
     void mutate(() => api.deleteLink(dishId, productId));
   }
+
+  /** Комментарии одного треда; состояние опрашивается, поэтому фильтр живой. */
+  function commentsFor(targetType: CommentTargetType, targetId: number): Comment[] {
+    return state.comments.filter(
+      (comment) => comment.targetType === targetType && comment.targetId === targetId,
+    );
+  }
+
+  async function addComment(
+    targetType: CommentTargetType,
+    targetId: number,
+    text: string,
+  ): Promise<boolean> {
+    error = '';
+    try {
+      await api.createComment(targetType, targetId, text);
+      await refresh();
+      return true;
+    } catch (cause) {
+      error = errorMessage(cause);
+      return false;
+    }
+  }
+
+  function removeComment(id: number): void {
+    if (!window.confirm('Удалить комментарий?')) {
+      return;
+    }
+    void mutate(() => api.deleteComment(id));
+  }
 </script>
 
 <svelte:head>
@@ -237,9 +280,13 @@
                 <DishCard
                   {dish}
                   members={state.members}
+                  comments={commentsFor('dish', dish.id)}
+                  {myMemberId}
                   onedit={() => openDishEditor(dish)}
                   ondelete={() => removeDish(dish)}
                   oncycle={() => cycleDish(dish)}
+                  oncomment={(text) => addComment('dish', dish.id, text)}
+                  onremovecomment={removeComment}
                 />
               {/each}
             </div>
@@ -273,11 +320,15 @@
                   members={state.members}
                   linked={linkedDishes(product.id)}
                   available={availableDishes(product.id)}
+                  comments={commentsFor('product', product.id)}
+                  {myMemberId}
                   onedit={() => openProductEditor(product)}
                   ondelete={() => removeProduct(product)}
                   oncycle={() => cycleProduct(product)}
                   onlink={(dishId) => linkDish(product.id, dishId)}
                   onunlink={(dishId) => unlinkDish(product.id, dishId)}
+                  oncomment={(text) => addComment('product', product.id, text)}
+                  onremovecomment={removeComment}
                 />
               {/each}
             </div>
