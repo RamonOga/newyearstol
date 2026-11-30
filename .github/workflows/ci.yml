@@ -21,10 +21,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Версия pnpm — только `packageManager` в package.json:
+      # action-setup читает её сам, дублировать `version:` нельзя
+      # (иначе «Multiple versions of pnpm specified»).
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 11
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
