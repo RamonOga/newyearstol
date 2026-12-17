@@ -311,8 +311,14 @@ ID не задан, дев-заголовок не отправляется во
 
 ### Режимы доступа в SPA
 
-При старте `main.ts` берёт `window.Telegram?.WebApp`, вызывает `ready()` и
-`expand()`, запоминает `initData`. Дальше возможны три состояния:
+При старте `main.ts` берёт `initData` из `window.Telegram?.WebApp` или из
+`#tgWebAppData`, затем сообщает клиенту о готовности. Если официальный скрипт
+загрузился и у `WebApp` есть `ready()`, вызываются его `ready()`/`expand()`;
+иначе `web_app_ready` и `web_app_expand` отправляются напрямую через мост
+вебвью — `window.TelegramWebviewProxy.postEvent(method, '')`, а при его
+отсутствии через `window.external.notify(JSON.stringify({eventType, eventData}))`.
+События уходят один раз при инициализации, ошибки моста глушатся. Дальше
+возможны три состояния:
 
 | Режим | Когда | Что шлёт |
 |---|---|---|
@@ -324,9 +330,10 @@ ID не задан, дев-заголовок не отправляется во
 ID в allowlist, а не пустой список и не техническую ошибку. Никаких токенов и
 подписей в `localStorage`: `initData` живёт в памяти страницы.
 
-`index.html` подключает официальный `telegram-web-app.js` — без него
-`window.Telegram.WebApp` в Mini App не появится. Вне Телеграма скрипт
-бесполезен, но безвреден: приложение покажет экран «откройте из Телеграма».
+`index.html` подключает официальный `telegram-web-app.js` асинхронно, но
+страница от него **не зависит**: без скрипта `initData` берётся из хэша, а
+событие готовности уходит через мост вебвью. Вне Телеграма скрипт бесполезен,
+но безвреден: приложение покажет экран «откройте из Телеграма».
 
 Реальный Телеграм **не проверялся** (задача была локальной): подпись,
 которую присылает настоящий клиент, проверится только на деплое, когда
@@ -401,7 +408,7 @@ src/routes/links.ts      POST/DELETE /api/links
 src/routes/comments.ts   POST/DELETE /api/comments (автор — из подписи)
 web/                     Svelte SPA (index.html, src/, svelte.config.js)
 web/src/components/CommentThread.svelte  тред: автор, время, текст, «Написать»
-web/src/lib/telegram.ts  window.Telegram.WebApp: ready/expand, initData
+web/src/lib/telegram.ts  initData (WebApp/хэш), ready через WebApp или мост вебвью
 web/src/lib/auth.ts      режим SPA: initData, dev-заголовок или экран
 vite.config.ts           root=web, outDir=dist/web, proxy /api → 9001
 scripts/dev.mjs          pnpm dev: tsx watch + vite
@@ -412,15 +419,17 @@ test/                    vitest: API через inject, БД во временн
 
 ## Тесты
 
-**113 тестов в 13 файлах**: `state`, `dishes`, `products`, `links`, `db`
+**122 теста в 13 файлах**: `state`, `dishes`, `products`, `links`, `db`
 (миграции v1→v3, seed, CHECK, частичный уникальный индекс), `members`
 (создание, повтор без дублей и лишних записей, смена имени, имя без подписи),
 `comments` (создание, валидация, 404 на чужое/несуществующее, сортировка,
 каскад), `persistence` (данные переживают переоткрытие SQLite), `static` (SPA
 публична, `/api` — нет), `auth` (27 тестов: подпись, `auth_date`, allowlist,
-dev-режим, границы публичности) и `config` (14 тестов: loopback-режим по
+dev-режим, границы публичности), `config` (14 тестов: loopback-режим по
 умолчанию, контейнерный `0.0.0.0` только парой флагов, `trustProxy` и
-`X-Forwarded-For`).
+`X-Forwarded-For`), `initdata` (разбор `#tgWebAppData`) и `telegram` (источник
+`initData`, готовность через `WebApp`/`TelegramWebviewProxy`/`external.notify`,
+без дублей и без падения при недоступном мосте).
 
 Тесты авторизации собирают `initData` **своей** реализацией алгоритма
 (`test/auth-helpers.ts`) с подставным токеном `123456:TEST-TOKEN`: если

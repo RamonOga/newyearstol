@@ -12,9 +12,19 @@ interface FakeWebApp {
   expand?: () => void;
 }
 
+interface FakeProxy {
+  postEvent?: (method: string, payload: string) => void;
+}
+
+interface FakeExternal {
+  notify?: (message: string) => void;
+}
+
 interface FakeWindow {
   location: { hash: string };
   Telegram?: { WebApp?: FakeWebApp };
+  TelegramWebviewProxy?: FakeProxy;
+  external?: FakeExternal;
 }
 
 /** Модуль держит состояние в памяти, поэтому каждый тест — свежий импорт. */
@@ -80,5 +90,135 @@ describe('initTelegram: откуда берётся initData', () => {
 
     const bare = await loadModule({ location: { hash: '' }, Telegram: { WebApp: {} } });
     expect(() => bare.initTelegram()).not.toThrow();
+  });
+});
+
+describe('initTelegram: готовность через мост вебвью', () => {
+  it('без WebApp шлёт web_app_ready и web_app_expand через TelegramWebviewProxy', async () => {
+    const postEvent = vi.fn();
+    const telegram = await loadModule({
+      location: { hash: `#tgWebAppData=${encodeURIComponent(INIT_DATA)}` },
+      TelegramWebviewProxy: { postEvent },
+    });
+
+    expect(telegram.initTelegram()).toBe(INIT_DATA);
+    expect(postEvent.mock.calls).toEqual([
+      ['web_app_ready', ''],
+      ['web_app_expand', ''],
+    ]);
+  });
+
+  it('шлёт события один раз: повторный initTelegram не дублирует их', async () => {
+    const postEvent = vi.fn();
+    const telegram = await loadModule({
+      location: { hash: '' },
+      TelegramWebviewProxy: { postEvent },
+    });
+
+    telegram.initTelegram();
+    telegram.initTelegram();
+
+    expect(postEvent.mock.calls).toEqual([
+      ['web_app_ready', ''],
+      ['web_app_expand', ''],
+    ]);
+  });
+
+  it('без TelegramWebviewProxy и без WebApp не падает', async () => {
+    const telegram = await loadModule({
+      location: { hash: `#tgWebAppData=${encodeURIComponent(INIT_DATA)}` },
+    });
+
+    expect(() => telegram.initTelegram()).not.toThrow();
+    expect(telegram.telegramInitData()).toBe(INIT_DATA);
+  });
+
+  it('вне браузера (window нет) не падает и возвращает пустую строку', async () => {
+    delete (globalThis as { window?: unknown }).window;
+    vi.resetModules();
+    const telegram = await import('../web/src/lib/telegram');
+
+    expect(() => telegram.initTelegram()).not.toThrow();
+    expect(telegram.telegramInitData()).toBe('');
+  });
+
+  it('без TelegramWebviewProxy использует window.external.notify', async () => {
+    const notify = vi.fn();
+    const telegram = await loadModule({ location: { hash: '' }, external: { notify } });
+
+    telegram.initTelegram();
+
+    expect(notify.mock.calls).toEqual([
+      [JSON.stringify({ eventType: 'web_app_ready', eventData: '' })],
+      [JSON.stringify({ eventType: 'web_app_expand', eventData: '' })],
+    ]);
+  });
+
+  it('упавший postEvent не ломает страницу и уходит в external.notify', async () => {
+    const postEvent = vi.fn(() => {
+      throw new Error('мост недоступен');
+    });
+    const notify = vi.fn();
+    const telegram = await loadModule({
+      location: { hash: '' },
+      TelegramWebviewProxy: { postEvent },
+      external: { notify },
+    });
+
+    expect(() => telegram.initTelegram()).not.toThrow();
+    expect(postEvent).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('с официальным WebApp не шлёт события моста и не дублирует ready()', async () => {
+    const ready = vi.fn();
+    const expand = vi.fn();
+    const postEvent = vi.fn();
+    const notify = vi.fn();
+    const telegram = await loadModule({
+      location: { hash: '' },
+      Telegram: { WebApp: { initData: 'x', ready, expand } },
+      TelegramWebviewProxy: { postEvent },
+      external: { notify },
+    });
+
+    telegram.initTelegram();
+    telegram.initTelegram();
+
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(expand).toHaveBeenCalledTimes(1);
+    expect(postEvent).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('WebApp без ready() получает события через мост', async () => {
+    const postEvent = vi.fn();
+    const telegram = await loadModule({
+      location: { hash: '' },
+      Telegram: { WebApp: { initData: 'x' } },
+      TelegramWebviewProxy: { postEvent },
+    });
+
+    expect(telegram.initTelegram()).toBe('x');
+    expect(postEvent.mock.calls).toEqual([
+      ['web_app_ready', ''],
+      ['web_app_expand', ''],
+    ]);
+  });
+
+  it('ready() вызывается уже после захвата initData', async () => {
+    let seen = '';
+    let telegram: typeof import('../web/src/lib/telegram') | undefined;
+    const ready = vi.fn(() => {
+      seen = telegram?.telegramInitData() ?? '';
+    });
+    telegram = await loadModule({
+      location: { hash: `#tgWebAppData=${encodeURIComponent(INIT_DATA)}` },
+      Telegram: { WebApp: { initData: 'webapp-init-data', ready } },
+    });
+
+    telegram.initTelegram();
+
+    expect(seen).toBe('webapp-init-data');
   });
 });
